@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<!--
+Nome file: stato_macchine.html
+Data creazione: 2026-11-23
+Data ultima modifica: 2026-11-25
+Creatore: MaxDel & AI
+Note: Monitor pubblico degli stati macchina, alimentato dai file JSON locali.
+-->
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stato macchine</title>
+<link rel="stylesheet" href="stato_macchine.css">
+</head>
+<body class="machine-status-page">
+<header class="header">
+<div class="logo"><img id="organization-logo" src="logo_cms.png" alt="CMS"></div>
+<h1>Stato macchine</h1>
+<button id="fullscreen" type="button" hidden>Schermo intero</button>
+</header>
+<div class="guest-content">
+
+<main class="machine-monitor">
+    <p>Refresh ogni <span id="refresh-seconds">10</span> secondi. Dati generati: <strong id="last-read">—</strong></p>
+    <p id="status-error" role="alert" hidden></p>
+    <p id="loading" role="status">Caricamento dello stato delle macchine…</p>
+    <nav id="pagination-controls" aria-label="Pagine macchine" hidden>
+        <button id="page-previous" type="button" aria-label="Pagina precedente">← Indietro</button>
+        <span id="page-indicator" role="status"></span>
+        <button id="page-pause" type="button">Pausa</button>
+        <button id="page-next" type="button" aria-label="Pagina successiva">Avanti →</button>
+        <progress id="page-progress" max="100" value="0" aria-label="Tempo trascorso nella pagina"></progress>
+    </nav>
+    <div class="table-wrap">
+        <table>
+            <caption class="sr-only">Elenco e stato delle macchine</caption>
+            <thead><tr><th scope="col">Macchina</th><th scope="col">Stabilimento</th><th scope="col">Reparto</th><th scope="col">Stato</th></tr></thead>
+            <tbody id="machine-rows"></tbody>
+        </table>
+    </div>
+</main>
+<script>
+// Paginazione misurata sul layout reale; disattivata conserva la tabella originale.
+window.machinePagination = function (rows, settings) {
+    if (!settings.enabled) return {update() {}};
+    const controls = document.getElementById('pagination-controls');
+    const indicator = document.getElementById('page-indicator');
+    const progress = document.getElementById('page-progress');
+    const pause = document.getElementById('page-pause');
+    let pages = [], current = 0, paused = false, deadline = 0;
+    const duration = settings.seconds * 1000;
+    function show(reset = false) {
+        const visible = new Set(pages[current] || []);
+        for (const row of rows.children) row.hidden = !visible.has(row);
+        controls.hidden = pages.length <= 1;
+        indicator.hidden = progress.hidden = !settings.indicator;
+        indicator.textContent = `Pagina ${current + 1} di ${pages.length}`;
+        if (reset) deadline = performance.now() + duration;
+        progress.value = paused ? 0 : Math.max(0, Math.min(100, 100 * (1 - (deadline - performance.now()) / duration)));
+    }
+    function move(step) {
+        if (pages.length < 2) return;
+        current = (current + step + pages.length) % pages.length;
+        show(true);
+    }
+    function update() {
+        const previousCount = pages.length;
+        const children = Array.from(rows.children);
+        // Verifica prima se la tabella completa entra senza comandi.
+        controls.hidden = true;
+        indicator.hidden = progress.hidden = !settings.indicator;
+        children.forEach(row => { row.hidden = false; });
+        let top = rows.getBoundingClientRect().top;
+        const totalHeight = children.reduce((sum, row) => sum + row.getBoundingClientRect().height, 0);
+        if (totalHeight > window.innerHeight - top - 16 && children.length > 1) {
+            controls.hidden = false;
+            top = rows.getBoundingClientRect().top;
+        }
+        const available = Math.max(0, window.innerHeight - top - 16);
+        pages = [];
+        let page = [], used = 0;
+        for (const row of children) {
+            const height = row.getBoundingClientRect().height;
+            if (page.length && used + height > available) {
+                pages.push(page);
+                page = [];
+                used = 0;
+            }
+            page.push(row);
+            used += height;
+        }
+        if (page.length) pages.push(page);
+        current = Math.min(current, Math.max(0, pages.length - 1));
+        show(!deadline || pages.length !== previousCount);
+    }
+    document.getElementById('page-previous').addEventListener('click', () => move(-1));
+    document.getElementById('page-next').addEventListener('click', () => move(1));
+    pause.addEventListener('click', () => {
+        paused = !paused;
+        pause.textContent = paused ? 'Riprendi' : 'Pausa';
+        pause.setAttribute('aria-pressed', String(paused));
+        show(true);
+    });
+    window.setInterval(() => {
+        if (!paused && pages.length > 1 && !document.hidden) {
+            if (performance.now() >= deadline) move(1);
+            else show();
+        }
+    }, 200);
+    let frame;
+    const schedule = () => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(update);
+    };
+    window.addEventListener('resize', schedule);
+    window.addEventListener('load', schedule);
+    document.addEventListener('fullscreenchange', schedule);
+    document.addEventListener('visibilitychange', () => { deadline = performance.now() + duration; });
+    if (document.fonts) document.fonts.ready.then(schedule);
+    return {update};
+};
+
+</script>
+<script>
+(() => {
+    const url = 'stato_macchine.json';
+    let refreshMs = 10000;
+    const rows = document.getElementById('machine-rows');
+    const error = document.getElementById('status-error');
+    const loading = document.getElementById('loading');
+    const pagination = window.machinePagination(rows, {enabled: true, seconds: 15, indicator: true});
+    async function refresh() {
+        try {
+            // La configurazione è riletta a ogni ciclo; se manca, resta l'ultimo valore valido.
+            try {
+                const configResponse = await fetch('stato_macchine_config.json', {cache: 'no-store'});
+                if (configResponse.ok) {
+                    const config = await configResponse.json();
+                    if (typeof config.logo_file === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(config.logo_file)) {
+                        document.getElementById('organization-logo').src = config.logo_file;
+                    }
+                    if (Number.isInteger(config.refresh_seconds) && config.refresh_seconds >= 1 && config.refresh_seconds <= 86400) {
+                        refreshMs = config.refresh_seconds * 1000;
+                        document.getElementById('refresh-seconds').textContent = config.refresh_seconds;
+                    }
+                }
+            } catch (_) { /* Mantiene l'ultimo intervallo valido. */ }
+            const response = await fetch(url, {cache: 'no-store', headers: {Accept: 'application/json'}});
+            if (!response.ok) throw new Error('File di stato non disponibile (HTTP ' + response.status + ').');
+            const data = await response.json();
+            if (!Array.isArray(data.machines)) throw new Error('Risposta non valida.');
+            const fragment = document.createDocumentFragment();
+            for (const machine of data.machines) {
+                const row = document.createElement('tr');
+                for (const key of ['name', 'plant', 'department', 'state']) {
+                    const cell = document.createElement('td');
+                    cell.dataset.label = {name: 'Macchina', plant: 'Stabilimento', department: 'Reparto', state: 'Stato'}[key];
+                    if (key === 'state') {
+                        const badge = document.createElement('span');
+                        badge.className = 'state';
+                        badge.textContent = machine.state_name || machine.state || 'Sconosciuto';
+                        if (/^#[0-9a-f]{6}$/i.test(machine.color || '')) {
+                            badge.style.backgroundColor = machine.color;
+                            const color = machine.color.slice(1);
+                            const rgb = [0, 2, 4].map(i => parseInt(color.slice(i, i + 2), 16) / 255)
+                                .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+                            badge.style.color = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] > 0.179 ? '#000' : '#fff';
+                        }
+                        cell.append(badge);
+                    } else cell.textContent = machine[key] || '—';
+                    row.append(cell);
+                }
+                fragment.append(row);
+            }
+            rows.replaceChildren(fragment);
+            const date = new Date(data.generated_at);
+            document.getElementById('last-read').textContent = data.generated_at && !Number.isNaN(date.getTime()) ? date.toLocaleString('it-IT') : '—';
+            loading.textContent = 'Nessuna macchina presente.';
+            loading.hidden = data.machines.length > 0;
+            error.hidden = true;
+            pagination.update();
+        } catch (exception) {
+            error.textContent = 'Impossibile aggiornare lo stato. ' + exception.message + ' Gli eventuali dati visualizzati si riferiscono all’ultima lettura riuscita.';
+            error.hidden = false;
+            loading.hidden = true;
+            pagination.update();
+        } finally {
+            window.setTimeout(refresh, refreshMs);
+        }
+    }
+    const fullscreen = document.getElementById('fullscreen');
+    if (document.fullscreenEnabled) {
+        fullscreen.hidden = false;
+        fullscreen.addEventListener('click', async () => {
+            try {
+                if (document.fullscreenElement) await document.exitFullscreen();
+                else await document.documentElement.requestFullscreen();
+            } catch (_) {
+                fullscreen.textContent = 'Schermo intero non disponibile';
+            }
+        });
+        document.addEventListener('fullscreenchange', () => {
+            fullscreen.textContent = document.fullscreenElement ? 'Esci da schermo intero' : 'Schermo intero';
+        });
+    }
+    refresh();
+})();
+</script>
+
+</div>
+</body>
+</html>
